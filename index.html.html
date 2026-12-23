@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<title>RPG o Wiosce Ziomka</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body {
+    background: #141418;
+    color: #fff;
+    font-family: 'Courier New', monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+  #hud {
+    width: 800px;
+    background: #1e1e26;
+    border: 3px solid #ff7b00;
+    border-bottom: none;
+    padding: 8px 14px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: bold;
+  }
+  #game-wrap {
+    position: relative;
+    width: 800px;
+    height: 520px;
+    border: 3px solid #ff7b00;
+  }
+  canvas { display: block; background: #3b7a38; image-rendering: pixelated; }
+  #dialog {
+    position: absolute;
+    left: 20px; right: 20px; bottom: 16px;
+    background: rgba(15, 15, 22, 0.94);
+    border: 3px solid #ff7b00;
+    padding: 14px 18px;
+    display: none;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.6);
+  }
+  #dialog-name {
+    color: #ff9d3b;
+    font-weight: bold;
+    margin-bottom: 6px;
+    font-size: 15px;
+  }
+  #dialog-text {
+    font-size: 15px;
+    line-height: 1.4;
+  }
+  #dialog-hint {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #aaa;
+    text-align: right;
+  }
+  #controls {
+    width: 800px;
+    padding: 8px;
+    font-size: 12px;
+    color: #999;
+    display: flex;
+    justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div>🎯 QUEST: <span id="quest-text">Pogadaj z ziomkiem na przystanku</span></div>
+  <div>💰 HAJS: <span id="money">0</span> zł | 🎒 EKW: <span id="inv">pusto</span></div>
+</div>
+
+<div id="game-wrap">
+  <canvas id="c" width="800" height="520"></canvas>
+  <div id="dialog">
+    <div id="dialog-name"></div>
+    <div id="dialog-text"></div>
+    <div id="dialog-hint">[E / SPACJA] dalej...</div>
+  </div>
+</div>
+
+<div id="controls">
+  <span>[WASD / STRZAŁKI] Ruch | [E / SPACJA] Interakcja / Dialog</span>
+  <span>Łatwe do przerobienia w środku pliku</span>
+</div>
+
+<script>
+// ================= KONFIGURACJA (TU SE ZMIENIASZ NAZWY I TEKSTY) =================
+const TILE = 40;
+const COLS = 20;
+const ROWS = 13;
+
+// Mapa:
+// 0 = trawa, 1 = asfalt/droga, 2 = woda/staw, 3 = płot/ściana,
+// 4 = ściana budynku, 5 = dach czerwony, 6 = dach niebieski, 7 = chodnik/plac
+const MAP = [
+  [3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],
+  [3,0,0,5,5,5,0,0,0,0,0,0,0,0,6,6,6,6,0,3],
+  [3,0,0,4,4,4,0,0,0,0,0,0,0,0,4,4,4,4,0,3],
+  [3,0,0,7,7,7,0,0,0,0,0,0,0,0,7,7,7,7,0,3],
+  [3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3],
+  [3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3],
+  [3,0,0,0,0,0,0,7,7,7,0,0,0,0,0,0,0,0,0,3],
+  [3,0,5,5,0,0,0,0,0,0,0,0,2,2,2,2,0,0,0,3],
+  [3,0,4,4,0,0,0,0,0,0,0,0,2,2,2,2,2,0,0,3],
+  [3,0,7,7,0,0,0,0,0,0,0,0,2,2,2,2,0,0,0,3],
+  [3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3],
+  [3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3],
+  [3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],
+];
+
+// Napisy nad miejscówkami
+const LABELS = [
+  { text: "SKLEP U HALINKI", x: 3.1, y: 0.7 },
+  { text: "REMIZA OSP", x: 14.3, y: 0.7 },
+  { text: "PRZYSTANEK", x: 7.1, y: 5.8 },
+  { text: "DOM ZIOMKA", x: 1.9, y: 6.7 },
+  { text: "STAW", x: 13.5, y: 8.1 },
+];
+
+// Stan gry
+const state = {
+  money: 0,
+  inventory: [],
+  questStage: 0,
+  // 0: pogadaj z ziomkiem
+  // 1: znajdź 10 zł (leży koło stawu) albo pogadaj w remizie
+  // 2: kup energola w sklepie
+  // 3: oddaj energola ziomkowi
+  // 4: koniec (wygrana)
+};
+
+// Przedmioty leżące na mapie
+const pickups = [
+  { id: "dycha", name: "10 zł", x: 16, y: 10, taken: false, color: "#ffd700" },
+];
+
+// NPC na mapie
+const npcs = [
+  {
+    id: "ziomek",
+    name: "Mati (Przystanek)",
+    x: 8, y: 6,
+    color: "#3399ff",
+    hair: "#5a381e",
+    talk() {
+      if (state.questStage === 0) {
+        state.questStage = 1;
+        updateHUD();
+        return [
+          "Siema mordo, dobrze że jesteś.",
+          "Umieram na tym przystanku, nie mam sił wracać na chatę.",
+          "Przynieś mi zimnego energola ze sklepu u Halinki, a dam Ci legendarną rangę ziomka.",
+          "Tylko nie mam drobnych... podobno ktoś zgubił dychę gdzieś koło stawu."
+        ];
+      }
+      if (state.questStage === 1 || state.questStage === 2) {
+        if (hasItem("Energol")) {
+          removeItem("Energol");
+          state.questStage = 4;
+          updateHUD();
+          return [
+            "O kurde, uratowałeś mi życie!",
+            "*Gul gul gul*",
+            "Dobra, szacun na całej wsi. Ukończyłeś demo gry o tej miejscowości!",
+            "Możesz se jeszcze połazić albo przerobić ten plik na własne inside joke'i."
+          ];
+        }
+        return [
+          "I jak tam? Masz już energola ze sklepu?",
+          "Kasa leży gdzieś koło stawu, sprawdź prawy dół mapy."
+        ];
+      }
+      return ["Dzięki jeszcze raz wariacie. Najlepszy energol w gminie."];
+    }
+  },
+  {
+    id: "halinka",
+    name: "Pani Halinka (Sklep)",
+    x: 4, y: 3,
+    color: "#ff66aa",
+    hair: "#d9d9d9",
+    talk() {
+      if (hasItem("Energol") || state.questStage === 4) {
+        return ["Wszystko już sprzedałam, przyjdź jutro po bułki."];
+      }
+      if (state.money >= 10) {
+        state.money -= 10;
+        addItem("Energol");
+        state.questStage = 3;
+        updateHUD();
+        return [
+          "O, masz równą dychę. Trzymaj zimnego energola.",
+          "Tylko nie wypij wszystkiego od razu bo ci pikawa wyskoczy."
+        ];
+      }
+      return [
+        "Energol kosztuje 10 zł, na zeszyt dzisiaj nie daję!",
+        "Idź poszukaj drobnych koło stawu."
+      ];
+    }
+  },
+  {
+    id: "strazak",
+    name: "Prezes OSP (Remiza)",
+    x: 15, y: 3,
+    color: "#e63946",
+    hair: "#222",
+    talk() {
+      return [
+        "Obywatelu, spokojnie na drodze, bo radar postawią.",
+        "Jak znajdziesz 10 zł koło stawu to nikomu nie mów, pewnie ktoś z wozu zgubił."
+      ];
+    }
+  }
+];
+
+// ================= SILNIK GRY =================
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+const player = {
+  x: 3 * TILE + 8,
+  y: 9 * TILE + 8,
+  w: 24,
+  h: 24,
+  speed: 180,
+  dir: "down"
+};
+
+const keys = {};
+let dialogQueue = [];
+let dialogOpen = false;
+let currentSpeaker = "";
+
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if (["arrowup","arrowdown","arrowleft","arrowright"," "].includes(k)) e.preventDefault();
+  keys[k] = true;
+
+  if (k === "e" || k === " ") {
+    if (dialogOpen) {
+      nextDialog();
+    } else {
+      interact();
+    }
+  }
+});
+window.addEventListener("keyup", (e) => keys[e.key.toLowerCase()] = false);
+
+function hasItem(name) { return state.inventory.includes(name); }
+function addItem(name) { state.inventory.push(name); }
+function removeItem(name) { state.inventory = state.inventory.filter(i => i !== name); }
+
+function updateHUD() {
+  document.getElementById("money").textContent = state.money;
+  document.getElementById("inv").textContent = state.inventory.length ? state.inventory.join(", ") : "pusto";
+  const q = document.getElementById("quest-text");
+  if (state.questStage === 0) q.textContent = "Pogadaj z Matim na przystanku";
+  else if (state.questStage === 1) q.textContent = "Znajdź 10 zł koło stawu";
+  else if (state.questStage === 2) q.textContent = "Kup energola u Halinki w sklepie";
+  else if (state.questStage === 3) q.textContent = "Zanieś energola Matiemu";
+  else q.textContent = "MISJA UKOŃCZONA! (Szacun na wsi)";
+}
+
+function showDialog(speaker, lines) {
+  currentSpeaker = speaker;
+  dialogQueue = [...lines];
+  dialogOpen = true;
+  document.getElementById("dialog").style.display = "block";
+  nextDialog();
+}
+
+function nextDialog() {
+  if (dialogQueue.length === 0) {
+    dialogOpen = false;
+    document.getElementById("dialog").style.display = "none";
+    return;
+  }
+  document.getElementById("dialog-name").textContent = currentSpeaker;
+  document.getElementById("dialog-text").textContent = dialogQueue.shift();
+}
+
+function isSolid(px, py) {
+  const tx = Math.floor(px / TILE);
+  const ty = Math.floor(py / TILE);
+  if (ty < 0 || ty >= ROWS || tx < 0 || tx >= COLS) return true;
+  const t = MAP[ty][tx];
+  return [2,3,4,5,6].includes(t);
+}
+
+function interact() {
+  const pcx = player.x + player.w / 2;
+  const pcy = player.y + player.h / 2;
+
+  // Sprawdź NPC w zasięgu
+  for (const n of npcs) {
+    const ncx = n.x * TILE + TILE / 2;
+    const ncy = n.y * TILE + TILE / 2;
+    if (Math.hypot(pcx - ncx, pcy - ncy) < 58) {
+      showDialog(n.name, n.talk());
+      return;
+    }
+  }
+
+  // Sprawdź przedmioty na ziemi
+  for (const p of pickups) {
+    if (p.taken) continue;
+    const icx = p.x * TILE + TILE / 2;
+    const icy = p.y * TILE + TILE / 2;
+    if (Math.hypot(pcx - icx, pcy - icy) < 48) {
+      p.taken = true;
+      state.money += 10;
+      if (state.questStage === 1) state.questStage = 2;
+      updateHUD();
+      showDialog("ZNALAZŁEŚ", ["Leżało sobie 10 zł w trawie! Lecisz do Halinki po energola."]);
+      return;
+    }
+  }
+}
+
+function update(dt) {
+  if (dialogOpen) return;
+
+  let dx = 0, dy = 0;
+  if (keys["w"] || keys["arrowup"]) dy -= 1;
+  if (keys["s"] || keys["arrowdown"]) dy += 1;
+  if (keys["a"] || keys["arrowleft"]) dx -= 1;
+  if (keys["d"] || keys["arrowright"]) dx += 1;
+
+  if (dx && dy) {
+    const f = Math.SQRT1_2;
+    dx *= f; dy *= f;
+  }
+
+  const nx = player.x + dx * player.speed * dt;
+  const ny = player.y + dy * player.speed * dt;
+
+  // Kolizja oś X
+  if (!isSolid(nx, player.y) && !isSolid(nx + player.w, player.y) &&
+      !isSolid(nx, player.y + player.h) && !isSolid(nx + player.w, player.y + player.h)) {
+    player.x = nx;
+  }
+  // Kolizja oś Y
+  if (!isSolid(player.x, ny) && !isSolid(player.x + player.w, ny) &&
+      !isSolid(player.x, ny + player.h) && !isSolid(player.x + player.w, ny + player.h)) {
+    player.y = ny;
+  }
+
+  // Automatyczne zbieranie po wejściu na kasę
+  const pcx = player.x + player.w / 2;
+  const pcy = player.y + player.h / 2;
+  for (const p of pickups) {
+    if (p.taken) continue;
+    const icx = p.x * TILE + TILE / 2;
+    const icy = p.y * TILE + TILE / 2;
+    if (Math.hypot(pcx - icx, pcy - icy) < 28) {
+      p.taken = true;
+      state.money += 10;
+      if (state.questStage === 1) state.questStage = 2;
+      updateHUD();
+      showDialog("ZNALAZŁEŚ", ["Podniosłeś 10 zł z ziemi! Teraz leć do sklepu Halinki."]);
+    }
+  }
+}
+
+function drawTile(t, x, y) {
+  const px = x * TILE, py = y * TILE;
+  if (t === 0) {
+    ctx.fillStyle = (x + y) % 2 === 0 ? "#4a8c42" : "#44823d";
+    ctx.fillRect(px, py, TILE, TILE);
+  } else if (t === 1) {
+    ctx.fillStyle = "#3a3a40";
+    ctx.fillRect(px, py, TILE, TILE);
+    if (y === 4 && x % 2 === 0) {
+      ctx.fillStyle = "#d9d9d9";
+      ctx.fillRect(px + 10, py + TILE - 3, 20, 4);
+    }
+  } else if (t === 2) {
+    ctx.fillStyle = "#2b7ec9";
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.fillStyle = "#4fa3f7";
+    ctx.fillRect(px + 6, py + 12, 14, 3);
+  } else if (t === 3) {
+    ctx.fillStyle = "#44823d";
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.fillStyle = "#6e4726";
+    ctx.fillRect(px + 2, py + 10, TILE - 4, 20);
+    ctx.fillStyle = "#8c5b32";
+    ctx.fillRect(px + 6, py + 4, 8, 32);
+    ctx.fillRect(px + 26, py + 4, 8, 32);
+  } else if (t === 4) {
+    ctx.fillStyle = "#e8dcc4";
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.strokeStyle = "#b8aa90";
+    ctx.strokeRect(px, py, TILE, TILE);
+    ctx.fillStyle = "#5c85b8";
+    ctx.fillRect(px + 10, py + 10, 20, 16);
+  } else if (t === 5) {
+    ctx.fillStyle = "#b03a2e";
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.fillStyle = "#922b21";
+    ctx.fillRect(px, py + TILE - 8, TILE, 8);
+  } else if (t === 6) {
+    ctx.fillStyle = "#2e5cb0";
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.fillStyle = "#1f4282";
+    ctx.fillRect(px, py + TILE - 8, TILE, 8);
+  } else if (t === 7) {
+    ctx.fillStyle = "#9a9aa3";
+    ctx.fillRect(px, py, TILE, TILE);
+    ctx.strokeStyle = "#7a7a82";
+    ctx.strokeRect(px, py, TILE, TILE);
+  }
+}
+
+function drawChar(x, y, bodyColor, hairColor, label) {
+  // Cień
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(x + 12, y + 26, 11, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Tułów
+  ctx.fillStyle = bodyColor;
+  ctx.fillRect(x + 3, y + 10, 18, 16);
+  // Głowa
+  ctx.fillStyle = "#f5c69c";
+  ctx.fillRect(x + 5, y, 14, 12);
+  // Włosy
+  ctx.fillStyle = hairColor;
+  ctx.fillRect(x + 4, y - 2, 16, 5);
+  // Oczy
+  ctx.fillStyle = "#111";
+  ctx.fillRect(x + 8, y + 5, 2, 2);
+  ctx.fillRect(x + 14, y + 5, 2, 2);
+
+  if (label) {
+    ctx.font = "bold 11px monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, x + 12, y - 8);
+  }
+}
+
+function render() {
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      drawTile(MAP[y][x], x, y);
+    }
+  }
+
+  // Napisy nad budynkami
+  ctx.font = "bold 12px monospace";
+  ctx.textAlign = "left";
+  for (const l of LABELS) {
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
+    const w = ctx.measureText(l.text).width;
+    ctx.fillRect(l.x * TILE - 4, l.y * TILE - 12, w + 8, 16);
+    ctx.fillStyle = "#ffdd88";
+    ctx.fillText(l.text, l.x * TILE, l.y * TILE);
+  }
+
+  // Pickupy
+  for (const p of pickups) {
+    if (p.taken) continue;
+    const px = p.x * TILE + 12;
+    const py = p.y * TILE + 12;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(px + 8, py + 8, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#000";
+    ctx.font = "bold 10px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("10", px + 8, py + 11);
+  }
+
+  // NPC
+  for (const n of npcs) {
+    drawChar(n.x * TILE + 8, n.y * TILE + 6, n.color, n.hair, n.name.split(" ")[0]);
+  }
+
+  // Gracz
+  drawChar(player.x, player.y, "#ff7b00", "#111", "TY");
+
+  // Podpowiedź [E] jak jesteś blisko NPC
+  if (!dialogOpen) {
+    const pcx = player.x + player.w / 2;
+    const pcy = player.y + player.h / 2;
+    for (const n of npcs) {
+      if (Math.hypot(pcx - (n.x * TILE + 20), pcy - (n.y * TILE + 20)) < 58) {
+        ctx.fillStyle = "#ff7b00";
+        ctx.fillRect(n.x * TILE + 4, n.y * TILE - 32, 32, 16);
+        ctx.fillStyle = "#000";
+        ctx.font = "bold 11px monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("[E]", n.x * TILE + 20, n.y * TILE - 20);
+      }
+    }
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+updateHUD();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
